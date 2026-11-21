@@ -20,6 +20,7 @@ const eslintConfig = [
     rules: {
       "@next/next/no-html-link-for-pages": "warn",
       "@typescript-eslint/no-require-imports": "off",
+      "@typescript-eslint/no-explicit-any": "warn",
       "react/no-unescaped-entities": "warn",
       "@typescript-eslint/no-unused-vars": "warn",
     },

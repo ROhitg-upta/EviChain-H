@@ -21,6 +21,19 @@ enum EvidenceStatus {
   SEALED
 }
 
+enum EvidenceVersionType {
+  ORIGINAL
+  DERIVATIVE
+}
+
+enum StoredIntegrityStatus {
+  UNCHECKED
+  MATCH
+  MISMATCH
+  BASELINE_UNAVAILABLE
+  CHECK_FAILED
+}
+
 model User {
   id           String   @id @default(uuid())
   email        String   @unique
@@ -47,6 +60,9 @@ model User {
   notifications        Notification[]
   searchPresets        SearchPreset[]
   sessions             Session[]
+  evidenceVersionsCreated   EvidenceVersion[]    @relation("VersionCreator")
+  evidenceVersionsChecked   EvidenceVersion[]    @relation("VersionIntegrityChecker")
+  integrityIncidentsInitiated IntegrityIncident[] @relation("IncidentInitiator")
 
   @@index([role])
   @@index([isActive])
@@ -113,6 +129,8 @@ model Evidence {
   annotations          EvidenceAnnotation[]
   integrityAssessments IntegrityAssessment[]
   integrityFindings    IntegrityFinding[]
+  versions             EvidenceVersion[]
+  integrityIncidents   IntegrityIncident[]
 
   @@index([sha256])
   @@index([caseId, createdAt])
@@ -354,5 +372,57 @@ model IntegrityScanJob {
 
   @@index([scopeType, scopeId])
   @@index([status, createdAt])
+}
+
+model EvidenceVersion {
+  id                       String                @id @default(uuid())
+  evidenceId               String
+  evidence                 Evidence              @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  versionNumber            Int
+  versionType              EvidenceVersionType   @default(DERIVATIVE)
+  name                     String
+  sizeBytes                Int
+  mimeType                 String
+  sha256                   String
+  storageKey               String
+  parentVersionId          String?
+  parentVersion            EvidenceVersion?      @relation("VersionDerivation", fields: [parentVersionId], references: [id])
+  childVersions            EvidenceVersion[]     @relation("VersionDerivation")
+  createdById              String
+  createdBy                User                  @relation("VersionCreator", fields: [createdById], references: [id])
+  reason                   String?
+  createdAt                DateTime              @default(now())
+
+  lastIntegrityStatus      StoredIntegrityStatus @default(UNCHECKED)
+  lastIntegrityCheckedAt   DateTime?
+  lastIntegrityCheckedById String?
+  lastIntegrityCheckedBy   User?                 @relation("VersionIntegrityChecker", fields: [lastIntegrityCheckedById], references: [id])
+  flaggedForReview         Boolean               @default(false)
+
+  integrityIncidents       IntegrityIncident[]
+
+  @@unique([evidenceId, versionNumber])
+  @@index([evidenceId, versionNumber])
+  @@index([sha256])
+  @@index([createdById])
+  @@index([storageKey])
+}
+
+model IntegrityIncident {
+  id                   String          @id @default(uuid())
+  evidenceId           String
+  evidence             Evidence        @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  evidenceVersionId    String
+  evidenceVersion      EvidenceVersion @relation(fields: [evidenceVersionId], references: [id], onDelete: Cascade)
+  expectedHash         String
+  observedHash         String
+  detectedAt           DateTime        @default(now())
+  serverTime           DateTime        @default(now())
+  initiatedByUserId    String?
+  initiatedByUser      User?           @relation("IncidentInitiator", fields: [initiatedByUserId], references: [id])
+  details              Json?
+
+  @@index([evidenceId, detectedAt])
+  @@index([evidenceVersionId])
 }
 

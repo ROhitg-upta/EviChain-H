@@ -12,6 +12,9 @@ export interface EvidenceCertificateData {
   createdAt: Date;
   collectedBy: { name: string; role: string; email: string };
   case?: { id: string; title: string; status: string } | null;
+  versionNumber?: number;
+  versionType?: string;
+  versionReason?: string;
   custodyEvents: Array<{
     id: string;
     action: string;
@@ -119,15 +122,20 @@ export function generateEvidenceCertificate(data: EvidenceCertificateData): Prom
     doc.strokeColor(brandGreen).lineWidth(1).moveTo(45, y + 14).lineTo(550, y + 14).stroke();
 
     y += 22;
-    doc.rect(45, y, 505, 80).fillAndStroke("#ffffff", borderCol);
+    const versionLabel = data.versionNumber && data.versionNumber > 1
+      ? `Version ${data.versionNumber} (DERIVATIVE - ${data.versionReason || "Review copy"})`
+      : "Version 1 (ORIGINAL BASELINE)";
+
+    doc.rect(45, y, 505, 95).fillAndStroke("#ffffff", borderCol);
 
     doc.fillColor(darkNeutral).fontSize(9).font("Helvetica");
     
     // Left column
     doc.text(`File Name: `, 55, y + 10, { continued: true }).font("Helvetica-Bold").text(data.name);
     doc.font("Helvetica").text(`Evidence ID: `, 55, y + 25, { continued: true }).font("Helvetica-Bold").text(data.id);
-    doc.font("Helvetica").text(`MIME Type: `, 55, y + 40, { continued: true }).font("Helvetica-Bold").text(data.mimeType);
-    doc.font("Helvetica").text(`File Size: `, 55, y + 55, { continued: true }).font("Helvetica-Bold").text(`${fmtBytes(data.sizeBytes)} (${data.sizeBytes.toLocaleString()} bytes)`);
+    doc.font("Helvetica").text(`Version: `, 55, y + 40, { continued: true }).font("Helvetica-Bold").text(versionLabel);
+    doc.font("Helvetica").text(`MIME Type: `, 55, y + 55, { continued: true }).font("Helvetica-Bold").text(data.mimeType);
+    doc.font("Helvetica").text(`File Size: `, 55, y + 70, { continued: true }).font("Helvetica-Bold").text(`${fmtBytes(data.sizeBytes)} (${data.sizeBytes.toLocaleString()} bytes)`);
 
     // Right column
     doc.font("Helvetica").text(`Origin / Owner: `, 300, y + 10, { continued: true }).font("Helvetica-Bold").text(data.ownerOrg);
@@ -135,7 +143,7 @@ export function generateEvidenceCertificate(data: EvidenceCertificateData): Prom
     doc.font("Helvetica").text(`Registered By: `, 300, y + 40, { continued: true }).font("Helvetica-Bold").text(`${data.collectedBy.name} (${data.collectedBy.role})`);
     doc.font("Helvetica").text(`Registration Date: `, 300, y + 55, { continued: true }).font("Helvetica-Bold").text(new Date(data.createdAt).toUTCString());
 
-    y += 95;
+    y += 110;
 
     // ── Section 2: Cryptographic SHA-256 Fingerprint ───────────────
     doc.fillColor(brandGreen).fontSize(11).font("Helvetica-Bold")
@@ -143,16 +151,20 @@ export function generateEvidenceCertificate(data: EvidenceCertificateData): Prom
     doc.strokeColor(brandGreen).lineWidth(1).moveTo(45, y + 14).lineTo(550, y + 14).stroke();
 
     y += 22;
-    doc.rect(45, y, 505, 50).fillAndStroke("#edfaf3", "#a8e8ca");
+    doc.rect(45, y, 505, 52).fillAndStroke("#edfaf3", "#a8e8ca");
     
     doc.fillColor("#0c6847").fontSize(9).font("Helvetica-Bold")
-       .text("SHA-256 CHECKSUM (FIPS 180-4 NIST COMPLIANT):", 55, y + 8);
+       .text(`SHA-256 CHECKSUM (${versionLabel}):`, 55, y + 8);
     
     doc.fillColor("#083d2b").fontSize(10).font("Courier-Bold")
        .text(data.sha256.toUpperCase(), 55, y + 24);
 
+    const statusNote = data.versionNumber && data.versionNumber > 1
+      ? `Integrity Scope: Derivative version ${data.versionNumber} · Cryptographically bound baseline.`
+      : `Integrity Scope: Original intake exhibit · Sealed baseline fingerprint.`;
+
     doc.fillColor("#0c6847").fontSize(8).font("Helvetica")
-       .text(`Integrity Status: [ ${data.status} ] · Tamper-evident ledger registered at time of ingestion.`, 55, y + 37);
+       .text(statusNote, 55, y + 38);
 
     y += 65;
 

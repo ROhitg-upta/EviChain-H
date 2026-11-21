@@ -4,7 +4,8 @@
     "build": "prisma generate && tsc",
     "postinstall": "prisma generate",
     "seed": "tsx prisma/seed.ts",
-    "test": "tsx tests/module2.test.ts",
+    "test": "tsx tests/evidence-integrity.test.ts",
+    "test:integrity": "tsx tests/evidence-integrity.test.ts",
     "start": "node dist/index.js"
   },
   "prisma": {

@@ -217,6 +217,23 @@ export async function processEvidenceUpload(
         },
       });
 
+      // Version 1 (ORIGINAL) Baseline Record
+      await tx.evidenceVersion.create({
+        data: {
+          evidenceId: evidence.id,
+          versionNumber: 1,
+          versionType: "ORIGINAL",
+          name: file.originalname,
+          sizeBytes: file.size,
+          mimeType: file.mimetype,
+          sha256,
+          storageKey,
+          createdById: uploader.id,
+          reason: "Original seizure baseline intake",
+          lastIntegrityStatus: "UNCHECKED",
+        },
+      });
+
       // Initial CREATED custody event
       await tx.custodyEvent.create({
         data: {

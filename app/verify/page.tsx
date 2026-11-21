@@ -381,8 +381,8 @@ export default function PublicVerifyPage() {
               {/* Public metadata */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 16, padding: "20px 0", borderTop: "1px solid var(--border-subtle)", borderBottom: "1px solid var(--border-subtle)" }}>
                 <div>
-                  <span className="eyebrow" style={{ display: "block", marginBottom: 4 }}>EVIDENCE NAME</span>
-                  <strong style={{ fontSize: "var(--text-sm)", color: "var(--text-primary)" }}>{result.data.evidence.name || result.data.evidence.filename}</strong>
+                  <span className="eyebrow" style={{ display: "block", marginBottom: 4 }}>RECORD STATUS</span>
+                  <strong style={{ fontSize: "var(--text-sm)", color: "var(--text-primary)" }}>{result.data.evidence.status || "REGISTERED"}</strong>
                 </div>
                 <div>
                   <span className="eyebrow" style={{ display: "block", marginBottom: 4 }}>CATEGORY</span>

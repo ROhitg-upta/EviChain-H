@@ -14,12 +14,18 @@ import {
   assessEvidenceIntegrity,
   acknowledgeIntegrityFinding,
   resolveIntegrityFinding,
+  getEvidenceVersions,
+  addEvidenceVersion,
+  verifyStoredFile,
+  updateEvidenceMetadata,
   type EvidenceRecord,
   type CustodyEvent,
   type PublicVerifyResult,
   type UserRecord,
   type EvidenceIntegrityData,
   type IntegrityFindingRecord,
+  type EvidenceVersionRecord,
+  type StoredIntegrityResult,
 } from "@/lib/api";
 import WorkspaceShell from "@/app/components/ui/workspace-shell";
 
@@ -75,8 +81,11 @@ const EVENT_META: Record<string, { label: string; icon: string; cls: string; des
   CREATED:     { label: "Registered",   icon: "📁", cls: "ev-event--created",     desc: "Evidence registered with SHA-256 fingerprint", bg: "rgba(34, 211, 238, 0.12)", color: "var(--accent-active, #22d3ee)", border: "rgba(34, 211, 238, 0.3)" },
   TRANSFERRED: { label: "Transferred",  icon: "⇄", cls: "ev-event--transferred", desc: "Chain of custody transferred", bg: "rgba(251, 191, 36, 0.12)", color: "var(--accent-pending, #fbbf24)", border: "rgba(251, 191, 36, 0.3)" },
   ACCESSED:    { label: "Accessed",     icon: "👁", cls: "ev-event--accessed",    desc: "Evidence detail record viewed", bg: "rgba(255, 255, 255, 0.05)", color: "var(--text-secondary, #9ca3af)", border: "var(--border-default)" },
-  DOWNLOADED:  { label: "Downloaded",   icon: "⤓", cls: "ev-event--downloaded",  desc: "Authenticated evidence binary downloaded", bg: "rgba(181, 245, 66, 0.12)", color: "var(--accent-verified, #b5f542)", border: "rgba(181, 245, 66, 0.3)" },
-  DELETED:     { label: "Deleted",      icon: "🗑", cls: "ev-event--deleted",     desc: "Evidence was deleted", bg: "rgba(244, 63, 94, 0.12)", color: "var(--accent-danger, #f43f5e)", border: "rgba(244, 63, 94, 0.3)" },
+  DOWNLOADED:         { label: "Downloaded",         icon: "⤓", cls: "ev-event--downloaded",  desc: "Authenticated evidence binary downloaded", bg: "rgba(181, 245, 66, 0.12)", color: "var(--accent-verified, #b5f542)", border: "rgba(181, 245, 66, 0.3)" },
+  VERSION_CREATED:    { label: "Version Added",      icon: "🌱", cls: "ev-event--version",     desc: "Derivative evidence version registered", bg: "rgba(245, 158, 11, 0.12)", color: "var(--accent-pending, #fbbf24)", border: "rgba(245, 158, 11, 0.3)" },
+  METADATA_UPDATED:   { label: "Metadata Updated",   icon: "✏️", cls: "ev-event--metadata",    desc: "Evidence metadata modified with attributable diff", bg: "rgba(34, 211, 238, 0.12)", color: "var(--accent-active, #22d3ee)", border: "rgba(34, 211, 238, 0.3)" },
+  INTEGRITY_MISMATCH: { label: "Integrity Incident", icon: "⚠️", cls: "ev-event--mismatch",    desc: "Stored file integrity mismatch detected", bg: "rgba(244, 63, 94, 0.15)", color: "var(--accent-danger, #f43f5e)", border: "rgba(244, 63, 94, 0.35)" },
+  DELETED:            { label: "Deleted",            icon: "🗑", cls: "ev-event--deleted",     desc: "Evidence was deleted", bg: "rgba(244, 63, 94, 0.12)", color: "var(--accent-danger, #f43f5e)", border: "rgba(244, 63, 94, 0.3)" },
 };
 
 function eventMeta(action: string) {
@@ -137,6 +146,34 @@ export default function EvidenceDetailPage() {
   const [resolveSubmitting, setResolveSubmitting] = useState(false);
   const [resolveError, setResolveError] = useState("");
 
+  // Phase 1 - 4: Evidence Integrity & Change Attribution State
+  const [versions, setVersions] = useState<EvidenceVersionRecord[]>([]);
+  const [selectedVersionNumber, setSelectedVersionNumber] = useState<number>(1);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+
+  // Server-side stored file check state
+  const [storedCheckState, setStoredCheckState] = useState<
+    "idle" | "checking" | "match" | "mismatch" | "baseline_unavailable" | "check_failed"
+  >("idle");
+  const [storedCheckResult, setStoredCheckResult] = useState<StoredIntegrityResult | null>(null);
+
+  // Add Version modal state
+  const [showAddVersionModal, setShowAddVersionModal] = useState(false);
+  const [addVersionFile, setAddVersionFile] = useState<File | null>(null);
+  const [addVersionReason, setAddVersionReason] = useState("");
+  const [addVersionSubmitting, setAddVersionSubmitting] = useState(false);
+  const [addVersionError, setAddVersionError] = useState("");
+
+  // Edit Metadata modal state
+  const [showEditMetadataModal, setShowEditMetadataModal] = useState(false);
+  const [editDescription, setEditDescription] = useState("");
+  const [editOwnerOrg, setEditOwnerOrg] = useState("");
+  const [editType, setEditType] = useState("");
+  const [editReason, setEditReason] = useState("");
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [editSuccess, setEditSuccess] = useState("");
+
   useEffect(() => {
     if (!authLoading && !user) window.location.replace("/login");
   }, [authLoading, user]);
@@ -146,7 +183,17 @@ export default function EvidenceDetailPage() {
     setFetching(true);
     setFetchError("");
     getEvidenceById(accessToken, id)
-      .then(setRecord)
+      .then((rec) => {
+        setRecord(rec);
+        if (rec.versions && rec.versions.length > 0) {
+          setVersions(rec.versions);
+        } else {
+          getEvidenceVersions(accessToken, id).then(setVersions).catch(() => {});
+        }
+        setEditDescription(rec.description || "");
+        setEditOwnerOrg(rec.ownerOrg || "");
+        setEditType(rec.type || "");
+      })
       .catch((err: unknown) =>
         setFetchError(err instanceof Error ? err.message : "Failed to load record"),
       )
@@ -221,16 +268,108 @@ export default function EvidenceDetailPage() {
     }
   }, [showTransferModal, accessToken, usersList.length]);
 
+  // Resolve currently selected version
+  const selectedVersion =
+    versions.find((v) => v.versionNumber === selectedVersionNumber) ||
+    (versions.length > 0 ? versions[0] : null);
+  const currentDisplayHash = selectedVersion ? selectedVersion.sha256 : record?.sha256 || "";
+  const currentDisplayName = selectedVersion ? selectedVersion.name : record?.name || "";
+
+  // Client-side local file verification against selected version
   async function handleClientVerify(e: FormEvent) {
     e.preventDefault();
     if (!verifyFile || !record) return;
+    const targetBaseline = (selectedVersion ? selectedVersion.sha256 : record.sha256) || "";
     setVerifyState("computing");
     try {
       const hash = await browserSha256(verifyFile);
       setComputedHash(hash);
-      setVerifyState(hash === record.sha256 ? "match" : "mismatch");
+      setVerifyState(hash.toLowerCase() === targetBaseline.toLowerCase() ? "match" : "mismatch");
     } catch {
       setVerifyState("idle");
+    }
+  }
+
+  // Server-side stored file verification
+  async function handleStoredFileVerify() {
+    if (!accessToken || !id) return;
+    setStoredCheckState("checking");
+    try {
+      const res = await verifyStoredFile(accessToken, id, selectedVersionNumber);
+      setStoredCheckResult(res);
+      const stateMap: Record<string, "match" | "mismatch" | "baseline_unavailable" | "check_failed"> = {
+        MATCH: "match",
+        MISMATCH: "mismatch",
+        BASELINE_UNAVAILABLE: "baseline_unavailable",
+        CHECK_FAILED: "check_failed",
+      };
+      setStoredCheckState(stateMap[res.result] || "check_failed");
+      loadEvidence();
+    } catch (err: unknown) {
+      setStoredCheckState("check_failed");
+      setStoredCheckResult({
+        result: "CHECK_FAILED",
+        versionNumber: selectedVersionNumber,
+        error: err instanceof Error ? err.message : "Stored file check failed",
+      });
+    }
+  }
+
+  // Add version submit handler
+  async function handleAddVersionSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !id || !addVersionFile || !addVersionReason.trim()) {
+      setAddVersionError("Both file and a descriptive reason are required.");
+      return;
+    }
+    setAddVersionSubmitting(true);
+    setAddVersionError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", addVersionFile);
+      fd.append("reason", addVersionReason.trim());
+      if (selectedVersionNumber) {
+        fd.append("parentVersionNumber", String(selectedVersionNumber));
+      }
+
+      const res = await addEvidenceVersion(accessToken, id, fd);
+      setShowAddVersionModal(false);
+      setAddVersionFile(null);
+      setAddVersionReason("");
+      setSelectedVersionNumber(res.version.versionNumber);
+      loadEvidence();
+      getEvidenceVersions(accessToken, id).then(setVersions).catch(() => {});
+      setDownloadToast(`✓ Registered Version ${res.version.versionNumber} (${res.version.name})`);
+      setTimeout(() => setDownloadToast(""), 4000);
+    } catch (err: unknown) {
+      setAddVersionError(err instanceof Error ? err.message : "Failed to add version");
+    } finally {
+      setAddVersionSubmitting(false);
+    }
+  }
+
+  // Edit metadata submit handler
+  async function handleEditMetadataSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!accessToken || !id) return;
+    setEditSubmitting(true);
+    setEditError("");
+    try {
+      const res = await updateEvidenceMetadata(accessToken, id, {
+        description: editDescription,
+        ownerOrg: editOwnerOrg,
+        type: editType,
+        reason: editReason.trim() || undefined,
+      });
+      setShowEditMetadataModal(false);
+      setEditReason("");
+      setEditSuccess(res.modified ? "Metadata updated successfully!" : "No metadata changes detected.");
+      loadEvidence();
+      setTimeout(() => setEditSuccess(""), 4000);
+    } catch (err: unknown) {
+      setEditError(err instanceof Error ? err.message : "Failed to update metadata");
+    } finally {
+      setEditSubmitting(false);
     }
   }
 
@@ -238,10 +377,11 @@ export default function EvidenceDetailPage() {
     if (!record) return;
     setServerVerifying(true);
     try {
-      const res = await verifyByHash(record.sha256);
+      const hashToCheck = selectedVersion ? selectedVersion.sha256 : record.sha256;
+      const res = await verifyByHash(hashToCheck);
       setServerVerify(res);
     } catch {
-      setServerVerify({ sha256: record.sha256, verified: false, matched: false, evidence: null });
+      setServerVerify({ sha256: currentDisplayHash, verified: false, matched: false, evidence: null });
     } finally {
       setServerVerifying(false);
     }
@@ -255,14 +395,13 @@ export default function EvidenceDetailPage() {
       return;
     }
 
-
     setDownloadState("loading");
     setDownloadError("");
     try {
-      const res = await downloadEvidence(accessToken, record.id);
+      const res = await downloadEvidence(accessToken, record.id, selectedVersionNumber);
       triggerBlobDownload(res.blob, res.filename);
       setDownloadState("done");
-      setDownloadToast(`✓ Downloaded ${res.filename}`);
+      setDownloadToast(`✓ Downloaded ${res.filename} (v${selectedVersionNumber})`);
       loadEvidence();
       setTimeout(() => {
         setDownloadState("idle");
@@ -278,8 +417,12 @@ export default function EvidenceDetailPage() {
     if (!accessToken || !record) return;
     setCertDownloading(true);
     try {
-      const blob = await downloadEvidenceCertificate(accessToken, record.id);
-      triggerBlobDownload(blob, `Certificate-${record.name}-${record.sha256.slice(0, 8)}.pdf`);
+      const blob = await downloadEvidenceCertificate(accessToken, record.id, selectedVersionNumber);
+      const filename =
+        selectedVersionNumber > 1
+          ? `Certificate-${record.name}-v${selectedVersionNumber}.pdf`
+          : `Certificate-${record.name}-${record.sha256.slice(0, 8)}.pdf`;
+      triggerBlobDownload(blob, filename);
     } catch (err) {
       console.error(err);
     } finally {
@@ -316,10 +459,9 @@ export default function EvidenceDetailPage() {
     }
   }
 
-
   async function copyHash() {
-    if (!record) return;
-    await navigator.clipboard.writeText(record.sha256).catch(() => undefined);
+    if (!currentDisplayHash) return;
+    await navigator.clipboard.writeText(currentDisplayHash).catch(() => undefined);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   }
@@ -414,6 +556,37 @@ export default function EvidenceDetailPage() {
             {certDownloading ? "Generating PDF…" : "📄 Hash Certificate (PDF)"}
           </button>
 
+          {!isAuditor && (
+            <>
+              <button
+                className="button button-secondary small-button"
+                onClick={() => {
+                  setAddVersionError("");
+                  setAddVersionFile(null);
+                  setAddVersionReason("");
+                  setShowAddVersionModal(true);
+                }}
+                title="Add a new derivative version (e.g. redacted review copy)"
+              >
+                + Add Version
+              </button>
+              <button
+                className="button button-secondary small-button"
+                onClick={() => {
+                  setEditError("");
+                  setEditReason("");
+                  setEditDescription(record.description || "");
+                  setEditOwnerOrg(record.ownerOrg || "");
+                  setEditType(record.type || "");
+                  setShowEditMetadataModal(true);
+                }}
+                title="Edit allowed evidence metadata with attributable audit diff"
+              >
+                ✏️ Edit Metadata
+              </button>
+            </>
+          )}
+
           {canTransfer && (
             <button
               className="button button-secondary small-button"
@@ -465,29 +638,326 @@ export default function EvidenceDetailPage() {
       )}
 
 
+      {editSuccess && (
+        <div className="ev-info-banner" role="status" style={{ background: "var(--accent-verified-dim)", borderColor: "var(--accent-verified-border)", color: "var(--accent-verified)" }}>
+          ✓ {editSuccess}
+        </div>
+      )}
+
       {/* Detail layout */}
       <div className="detail-grid">
         {/* Left column */}
         <div className="detail-left">
 
+          {/* Version Selector Card */}
+          <div className="detail-card ev-version-section" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <div>
+                <p className="eyebrow" style={{ margin: "0 0 4px 0" }}>EVIDENCE VERSIONS & DERIVATIVES</p>
+                <h3 style={{ margin: 0, fontSize: "1.1rem" }}>
+                  {versions.length > 1 ? `${versions.length} Recorded Versions` : "Version 1 (Original Intake Baseline)"}
+                </h3>
+              </div>
+              {!isAuditor && (
+                <button
+                  type="button"
+                  className="button button-secondary small-button"
+                  onClick={() => {
+                    setAddVersionError("");
+                    setAddVersionFile(null);
+                    setAddVersionReason("");
+                    setShowAddVersionModal(true);
+                  }}
+                  style={{ fontSize: 12 }}
+                >
+                  + Add Version
+                </button>
+              )}
+            </div>
+
+            {/* Version pills selector */}
+            <div
+              role="tablist"
+              aria-label="Evidence versions"
+              style={{
+                display: "flex",
+                gap: 8,
+                overflowX: "auto",
+                padding: "4px 2px",
+                borderBottom: "1px solid var(--border-default)",
+              }}
+            >
+              {versions.length === 0 ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={true}
+                  className="ev-chip ev-chip--active"
+                  style={{ cursor: "default" }}
+                >
+                  <span className="ev-version-badge--original">ORIGINAL</span> v1
+                </button>
+              ) : (
+                versions.map((v) => {
+                  const isSelected = v.versionNumber === (selectedVersion?.versionNumber || 1);
+                  return (
+                    <button
+                      key={v.id || v.versionNumber}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        setSelectedVersionNumber(v.versionNumber);
+                        setStoredCheckState("idle");
+                        setStoredCheckResult(null);
+                        setVerifyState("idle");
+                        setVerifyFile(null);
+                      }}
+                      className={`ev-chip ${isSelected ? "ev-chip--active" : ""}`}
+                      style={{
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "6px 12px",
+                        background: isSelected ? "var(--surface-overlay, #22272e)" : "var(--surface-sunken, #161b22)",
+                        border: isSelected ? "1.5px solid var(--brand-500, #38bdf8)" : "1px solid var(--border-default)",
+                        color: isSelected ? "#fff" : "var(--text-secondary)",
+                      }}
+                    >
+                      <span className={(v.versionType || v.type) === "ORIGINAL" ? "ev-version-badge--original" : "ev-version-badge--derivative"}>
+                        {v.versionType || v.type || "ORIGINAL"}
+                      </span>
+                      <strong>v{v.versionNumber}</strong>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Selected Version Meta Summary */}
+            {selectedVersion && (
+              <div style={{
+                background: "var(--surface-base, #0d1117)",
+                border: "1px solid var(--border-default)",
+                borderRadius: 6,
+                padding: "10px 14px",
+                fontSize: 12,
+                display: "grid",
+                gap: 6,
+              }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+                  <div>
+                    <span style={{ color: "var(--text-secondary)" }}>Selected: </span>
+                    <strong style={{ color: "var(--text-primary)" }}>{selectedVersion.name}</strong>
+                    <span style={{ margin: "0 6px", color: "var(--text-secondary)" }}>•</span>
+                    <span className={(selectedVersion.versionType || selectedVersion.type) === "ORIGINAL" ? "ev-version-badge--original" : "ev-version-badge--derivative"}>
+                      {(selectedVersion.versionType || selectedVersion.type) === "ORIGINAL" ? "Original Baseline" : "Derivative"}
+                    </span>
+                  </div>
+                  <span style={{ color: "var(--text-secondary)" }}>
+                    {fmtBytes(selectedVersion.sizeBytes)}
+                  </span>
+                </div>
+
+                <div>
+                  <span style={{ color: "var(--text-secondary)" }}>Reason: </span>
+                  <span style={{ color: "var(--text-primary)", fontStyle: selectedVersion.reason ? "normal" : "italic" }}>
+                    {selectedVersion.reason || "Original evidence baseline intake"}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, color: "var(--text-secondary)" }}>
+                  <span>
+                    Created by {selectedVersion.createdBy?.name || record.collectedBy?.name || "System"} ({selectedVersion.createdBy?.role || "INVESTIGATOR"})
+                  </span>
+                  <span>{fmtDate(selectedVersion.createdAt)}</span>
+                </div>
+
+                {(selectedVersion.parentVersion?.versionNumber || selectedVersion.parentVersionNumber) && (
+                  <div style={{ color: "var(--text-secondary)" }}>
+                    Parent Version: <strong style={{ color: "var(--text-primary)" }}>v{selectedVersion.parentVersion?.versionNumber || selectedVersion.parentVersionNumber}</strong>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* SHA-256 card */}
           <div className="detail-card ev-hash-section">
-            <p className="eyebrow">SHA-256 FINGERPRINT</p>
-            <code className="ev-full-hash" aria-label={`SHA-256: ${record.sha256}`}>
-              {record.sha256}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <p className="eyebrow" style={{ margin: 0 }}>
+                SHA-256 FINGERPRINT · VERSION {selectedVersion ? selectedVersion.versionNumber : 1}
+              </p>
+              <span className={(selectedVersion?.versionType || selectedVersion?.type) === "DERIVATIVE" ? "ev-version-badge--derivative" : "ev-version-badge--original"}>
+                {(selectedVersion?.versionType || selectedVersion?.type) === "DERIVATIVE" ? "DERIVATIVE" : "ORIGINAL BASELINE"}
+              </span>
+            </div>
+            <code className="ev-full-hash" aria-label={`SHA-256: ${currentDisplayHash}`}>
+              {currentDisplayHash || "BASELINE_UNAVAILABLE"}
             </code>
-            <button
-              className="ev-copy-btn"
-              onClick={copyHash}
-              aria-label={copied ? "Hash copied to clipboard" : "Copy SHA-256 hash to clipboard"}
-            >
-              {copied ? "Copied ✓" : "Copy hash"}
-            </button>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+              <button
+                className="ev-copy-btn"
+                onClick={copyHash}
+                disabled={!currentDisplayHash}
+                aria-label={copied ? "Hash copied to clipboard" : "Copy SHA-256 hash to clipboard"}
+              >
+                {copied ? "Copied ✓" : "Copy hash"}
+              </button>
+              <small style={{ color: "var(--text-secondary)", fontSize: 11 }}>
+                Bound to Version {selectedVersion ? selectedVersion.versionNumber : 1} ({selectedVersion?.name || record.name})
+              </small>
+            </div>
+          </div>
+
+          {/* Server-side Stored File Check */}
+          <div className="detail-card ev-verify-stored-section" style={{
+            background: "var(--surface-raised, #181b20)",
+            border: "1px solid var(--border-default, #23272f)",
+            borderRadius: "8px",
+            padding: "20px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "14px",
+          }}>
+            <div>
+              <p className="eyebrow" style={{ color: "var(--brand-500, #38bdf8)", margin: "0 0 4px 0" }}>
+                STORED VAULT OBJECT INTEGRITY (SERVER-SIDE)
+              </p>
+              <h2 style={{ margin: 0, fontSize: "1.15rem" }}>
+                Verify byte-level vault storage (Version {selectedVersion ? selectedVersion.versionNumber : 1})
+              </h2>
+              <p className="ev-verify-desc" style={{ marginTop: 6, fontSize: "0.85rem", color: "var(--text-secondary)" }}>
+                The server streams the stored object bytes directly from vault storage and computes its SHA-256 checksum to compare against the recorded baseline for this version.
+              </p>
+            </div>
+
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={handleStoredFileVerify}
+                disabled={storedCheckState === "checking"}
+                aria-label={`Verify stored bytes for version ${selectedVersion ? selectedVersion.versionNumber : 1}`}
+              >
+                {storedCheckState === "checking" ? (
+                  <>
+                    <span className="loading-spinner" />
+                    <span>Reading stored bytes & hashing…</span>
+                  </>
+                ) : (
+                  <>
+                    <span aria-hidden="true">🔒</span>
+                    <span>Verify stored bytes (v{selectedVersion ? selectedVersion.versionNumber : 1})</span>
+                  </>
+                )}
+              </button>
+
+              {(selectedVersion?.lastIntegrityCheckedAt || selectedVersion?.lastCheckedAt || storedCheckResult?.checkedAt) && (
+                <span style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                  Last checked: {fmtDate(storedCheckResult?.checkedAt || selectedVersion?.lastIntegrityCheckedAt || selectedVersion?.lastCheckedAt || "")}
+                </span>
+              )}
+            </div>
+
+            {/* Stored Check Result Banner */}
+            {storedCheckResult && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {storedCheckResult.result === "MATCH" && (
+                  <div className="ev-verify-result ev-verify-result--match" role="status" aria-live="polite">
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="ev-status-chip ev-status--match">MATCH</span>
+                      <strong>Vault Byte Parity Confirmed</strong>
+                    </div>
+                    <p style={{ margin: "6px 0 0", fontSize: "0.85rem" }}>
+                      The bytes currently stored in the vault produce the exact expected SHA-256 fingerprint for Version {storedCheckResult.versionNumber}.
+                    </p>
+                    <code style={{ fontSize: "0.75rem", marginTop: 4, display: "block", wordBreak: "break-all" }}>
+                      {storedCheckResult.observedHash}
+                    </code>
+                  </div>
+                )}
+
+                {storedCheckResult.result === "MISMATCH" && (
+                  <div className="ev-verify-result ev-verify-result--fail" role="alert" aria-live="assertive" style={{ borderLeft: "4px solid var(--accent-danger)" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="ev-status-chip ev-status--mismatch">MISMATCH</span>
+                      <strong style={{ color: "var(--accent-danger)" }}>Stored File Integrity Mismatch Detected</strong>
+                    </div>
+                    <p style={{ margin: "6px 0", fontSize: "0.85rem" }}>
+                      The bytes stored in the vault do not produce the expected recorded baseline. An integrity incident has been recorded in the audit trail.
+                    </p>
+                    <div style={{ fontSize: "0.75rem", display: "grid", gap: 4, background: "rgba(0,0,0,0.3)", padding: 8, borderRadius: 4 }}>
+                      <div>Expected Baseline: <code>{storedCheckResult.expectedHash}</code></div>
+                      <div>Observed Hash: <code>{storedCheckResult.observedHash}</code></div>
+                    </div>
+                    <p style={{ margin: "6px 0 0", fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+                      <em>Note: An integrity mismatch is not proof of malicious tampering and does not identify who changed the file. Detection is attributed to the user who initiated this check ({user?.name || "current user"}).</em>
+                    </p>
+                  </div>
+                )}
+
+                {storedCheckResult.result === "BASELINE_UNAVAILABLE" && (
+                  <div className="ev-verify-result" style={{ background: "rgba(251, 191, 36, 0.1)", border: "1px solid rgba(251, 191, 36, 0.3)" }} role="status">
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="ev-status-chip ev-status--baseline_unavailable">BASELINE UNAVAILABLE</span>
+                      <strong>No Baseline Recorded</strong>
+                    </div>
+                    <p style={{ margin: "6px 0 0", fontSize: "0.85rem" }}>
+                      This evidence version does not have a recorded SHA-256 baseline. Verification cannot proceed without a trusted baseline.
+                    </p>
+                  </div>
+                )}
+
+                {storedCheckResult.result === "CHECK_FAILED" && (
+                  <div className="ev-verify-result ev-verify-result--fail" role="alert">
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="ev-status-chip ev-status--check_failed">CHECK FAILED</span>
+                      <strong>Storage Read Failure / Timeout</strong>
+                    </div>
+                    <p style={{ margin: "6px 0 0", fontSize: "0.85rem" }}>
+                      {storedCheckResult.error || "The storage object could not be read or the storage provider timed out. This is an operational error, not a hash mismatch."}
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{
+              fontSize: "0.75rem",
+              color: "var(--text-secondary)",
+              background: "rgba(255, 255, 255, 0.02)",
+              padding: "8px 10px",
+              borderRadius: "4px",
+              border: "1px dashed var(--border-default)",
+            }}>
+              <strong>Verification Scope:</strong> Stored-file verification is performed on-demand and reflects storage state at the time of the check. A past match is not continuous monitoring.
+            </div>
           </div>
 
           {/* Metadata */}
           <div className="detail-card">
-            <p className="eyebrow">METADATA</p>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <p className="eyebrow" style={{ margin: 0 }}>METADATA</p>
+              {!isAuditor && (
+                <button
+                  type="button"
+                  className="button button-secondary small-button"
+                  onClick={() => {
+                    setEditError("");
+                    setEditReason("");
+                    setEditDescription(record.description || "");
+                    setEditOwnerOrg(record.ownerOrg || "");
+                    setEditType(record.type || "");
+                    setShowEditMetadataModal(true);
+                  }}
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                >
+                  ✏️ Edit
+                </button>
+              )}
+            </div>
             <dl className="ev-meta-dl">
               <div><dt>File size</dt><dd>{fmtBytes(record.sizeBytes)}</dd></div>
               <div><dt>MIME type</dt><dd>{record.mimeType}</dd></div>
@@ -507,12 +977,12 @@ export default function EvidenceDetailPage() {
 
           {/* Client-side integrity verify */}
           <div className="detail-card ev-verify-section">
-            <p className="eyebrow">INTEGRITY CHECK — LOCAL</p>
-            <h2>Verify file in browser</h2>
+            <p className="eyebrow">INTEGRITY CHECK — LOCAL COPY</p>
+            <h2>Check a local copy (Version {selectedVersion ? selectedVersion.versionNumber : 1})</h2>
             <p className="ev-verify-desc">
-              Upload the original file. SHA-256 is computed locally in your browser
+              Select a file from your computer. SHA-256 is computed locally in your browser
               (the file is never sent to the server) and compared against the
-              registered fingerprint.
+              recorded fingerprint for Version {selectedVersion ? selectedVersion.versionNumber : 1}.
             </p>
 
             <form onSubmit={handleClientVerify} className="ev-verify-form" aria-label="Local file integrity check">
@@ -534,22 +1004,25 @@ export default function EvidenceDetailPage() {
               >
                 {verifyState === "computing"
                   ? <span className="loading-spinner">Computing…</span>
-                  : "Verify integrity"}
+                  : "Verify local copy"}
               </button>
             </form>
 
             {verifyState === "match" && (
               <div className="ev-verify-result ev-verify-result--match" role="status" aria-live="polite">
-                <strong>Hash match — integrity confirmed</strong>
-                <p>This file is identical to the registered evidence.</p>
+                <strong>Local copy matches Version {selectedVersion ? selectedVersion.versionNumber : 1} ✓</strong>
+                <p>This local file is identical to the recorded baseline for this version.</p>
                 <code>{computedHash}</code>
               </div>
             )}
             {verifyState === "mismatch" && (
               <div className="ev-verify-result ev-verify-result--fail" role="alert" aria-live="assertive">
-                <strong>Hash mismatch — file may be altered</strong>
-                <p>Computed: <code>{computedHash.slice(0, 20)}…</code></p>
-                <p>Registered: <code>{record.sha256.slice(0, 20)}…</code></p>
+                <strong>This copy does not match the selected version (v{selectedVersion ? selectedVersion.versionNumber : 1})</strong>
+                <p>Computed: <code>{computedHash.slice(0, 24)}…</code></p>
+                <p>Registered: <code>{currentDisplayHash.slice(0, 24)}…</code></p>
+                <small style={{ color: "var(--text-secondary)", marginTop: 6, display: "block" }}>
+                  <em>Note: A local copy mismatch indicates your local file differs from the selected version. It does not mark the server-stored original as altered or create a server incident.</em>
+                </small>
               </div>
             )}
           </div>
@@ -1348,6 +1821,267 @@ export default function EvidenceDetailPage() {
                   disabled={resolveSubmitting || !resolutionNote.trim()}
                 >
                   {resolveSubmitting ? "Submitting Resolution…" : "Confirm Resolution"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Add Version Modal */}
+      {showAddVersionModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-version-modal-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(0,0,0,0.75)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            backdropFilter: "blur(4px)",
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              background: "var(--surface-overlay, #1c2128)",
+              border: "1px solid var(--border-default)",
+              color: "var(--text-primary)",
+              padding: 24,
+              borderRadius: 12,
+              maxWidth: 520,
+              width: "100%",
+              boxShadow: "var(--shadow-4)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <div>
+                <p className="eyebrow" style={{ color: "var(--brand-500, #38bdf8)", margin: "0 0 4px 0", fontSize: "0.75rem" }}>
+                  EVIDENCE DERIVATIVE INGESTION
+                </p>
+                <h2 id="add-version-modal-title" style={{ margin: 0, fontSize: "1.2rem", fontWeight: 700 }}>
+                  Add Derivative Version
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowAddVersionModal(false); setAddVersionError(""); }}
+                disabled={addVersionSubmitting}
+                style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: "var(--text-secondary)" }}
+                aria-label="Close dialog"
+              >
+                ×
+              </button>
+            </div>
+
+            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: 16 }}>
+              Register a modified, redacted, or enhanced derivative of <strong style={{ color: "var(--text-primary)" }}>{record.name}</strong>.
+              The original file and baseline remain unaltered as Version 1.
+            </p>
+
+            <div style={{
+              background: "var(--surface-sunken, #161b22)",
+              border: "1px solid var(--border-default)",
+              borderRadius: 6,
+              padding: "10px 14px",
+              marginBottom: 16,
+              fontSize: 12,
+              color: "var(--text-secondary)",
+            }}>
+              Parent Target: <strong style={{ color: "var(--text-primary)" }}>v{selectedVersion?.versionNumber || 1} ({selectedVersion?.name || record.name})</strong>
+            </div>
+
+            {addVersionError && (
+              <div className="error-message" role="alert" style={{ marginBottom: 14 }}>
+                {addVersionError}
+              </div>
+            )}
+
+            <form onSubmit={handleAddVersionSubmit}>
+              <div className="form-group" style={{ marginBottom: 14 }}>
+                <label className="label" htmlFor="derivative-file-input">Derivative File Binary *</label>
+                <input
+                  id="derivative-file-input"
+                  type="file"
+                  required
+                  disabled={addVersionSubmitting}
+                  onChange={(e) => setAddVersionFile(e.target.files?.[0] || null)}
+                  style={{ width: "100%", padding: "8px 0" }}
+                />
+                <small style={{ color: "var(--text-secondary)", fontSize: 11, marginTop: 4, display: "block" }}>
+                  SHA-256 fingerprint will be calculated server-side from the uploaded bytes and stored under a distinct vault key.
+                </small>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 18 }}>
+                <label className="label" htmlFor="derivative-reason-input">Reason for Version / Transformation *</label>
+                <input
+                  id="derivative-reason-input"
+                  type="text"
+                  className="input"
+                  required
+                  disabled={addVersionSubmitting}
+                  placeholder="e.g. Redacted review copy, Enhanced forensic image, Audio transcription attachment"
+                  value={addVersionReason}
+                  onChange={(e) => setAddVersionReason(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => { setShowAddVersionModal(false); setAddVersionError(""); }}
+                  disabled={addVersionSubmitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={addVersionSubmitting || !addVersionFile || !addVersionReason.trim()}
+                >
+                  {addVersionSubmitting ? "Registering Version…" : "Register Version"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Metadata Modal */}
+      {showEditMetadataModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-metadata-modal-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(0,0,0,0.75)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            backdropFilter: "blur(4px)",
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              background: "var(--surface-overlay, #1c2128)",
+              border: "1px solid var(--border-default)",
+              color: "var(--text-primary)",
+              padding: 24,
+              borderRadius: 12,
+              maxWidth: 500,
+              width: "100%",
+              boxShadow: "var(--shadow-4)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <div>
+                <p className="eyebrow" style={{ color: "var(--brand-500, #38bdf8)", margin: "0 0 4px 0", fontSize: "0.75rem" }}>
+                  ATTRIBUTABLE AUDIT TRAIL
+                </p>
+                <h2 id="edit-metadata-modal-title" style={{ margin: 0, fontSize: "1.2rem", fontWeight: 700 }}>
+                  Edit Evidence Metadata
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowEditMetadataModal(false); setEditError(""); }}
+                disabled={editSubmitting}
+                style={{ background: "none", border: "none", fontSize: 20, cursor: "pointer", color: "var(--text-secondary)" }}
+                aria-label="Close dialog"
+              >
+                ×
+              </button>
+            </div>
+
+            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", marginBottom: 16 }}>
+              Any modifications to allowed metadata will be recorded with an attributable before/after diff in the immutable audit log.
+            </p>
+
+            {editError && (
+              <div className="error-message" role="alert" style={{ marginBottom: 14 }}>
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleEditMetadataSubmit}>
+              <div className="form-group" style={{ marginBottom: 12 }}>
+                <label className="label" htmlFor="edit-desc-input">Description</label>
+                <textarea
+                  id="edit-desc-input"
+                  className="textarea"
+                  rows={2}
+                  value={editDescription}
+                  disabled={editSubmitting}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 12 }}>
+                <label className="label" htmlFor="edit-org-input">Owner Organization / Division</label>
+                <input
+                  id="edit-org-input"
+                  type="text"
+                  className="input"
+                  value={editOwnerOrg}
+                  disabled={editSubmitting}
+                  onChange={(e) => setEditOwnerOrg(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 12 }}>
+                <label className="label" htmlFor="edit-type-input">Evidence Type</label>
+                <input
+                  id="edit-type-input"
+                  type="text"
+                  className="input"
+                  value={editType}
+                  disabled={editSubmitting}
+                  onChange={(e) => setEditType(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 18 }}>
+                <label className="label" htmlFor="edit-reason-input">Reason for Metadata Change (Audit Justification)</label>
+                <input
+                  id="edit-reason-input"
+                  type="text"
+                  className="input"
+                  value={editReason}
+                  disabled={editSubmitting}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="e.g. Corrected division classification after review"
+                  style={{ width: "100%" }}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => { setShowEditMetadataModal(false); setEditError(""); }}
+                  disabled={editSubmitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={editSubmitting}
+                >
+                  {editSubmitting ? "Saving Changes…" : "Save Metadata"}
                 </button>
               </div>
             </form>

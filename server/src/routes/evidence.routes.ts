@@ -13,6 +13,14 @@ import { requireAuth, AuthedRequest, requireRole, collaborationLimiter } from ".
 import { generateEvidenceCertificate } from "../services/pdf.service";
 import { notificationService } from "../services/notification.service";
 import { processEvidenceUpload, UploadError } from "../services/evidence-upload.service";
+import {
+  getEvidenceVersions,
+  getEvidenceVersion,
+  createDerivativeVersion,
+  verifyStoredFileIntegrity,
+  updateEvidenceMetadata,
+  ensureOriginalVersion,
+} from "../services/evidence-version.service";
 
 const router = Router();
 
@@ -168,6 +176,22 @@ router.post(
               storageKey,
               collectedById: req.userId!,
               status: "PENDING",
+            },
+          });
+
+          await tx.evidenceVersion.create({
+            data: {
+              evidenceId: ev.id,
+              versionNumber: 1,
+              versionType: "ORIGINAL",
+              name: file.originalname,
+              sizeBytes: file.size,
+              mimeType: file.mimetype,
+              sha256,
+              storageKey,
+              createdById: req.userId!,
+              reason: "Original seizure baseline intake",
+              lastIntegrityStatus: "UNCHECKED",
             },
           });
 
@@ -416,12 +440,27 @@ router.get("/:id", requireAuth, async (req: AuthedRequest, res) => {
   try {
     const id = req.params["id"] as string;
 
+    const authCheck = await getAuthorizedEvidence(id, req.userId, req.userRole);
+    if (authCheck.errorStatus > 0 || !authCheck.evidence) {
+      return res.status(authCheck.errorStatus).json({ code: authCheck.errorStatus === 404 ? "EVIDENCE_NOT_FOUND" : "FORBIDDEN", error: authCheck.errorMessage });
+    }
+
+    await ensureOriginalVersion(id);
+
     const evidence = await prisma.evidence.findUnique({
       where: { id },
       include: {
         case: { select: { id: true, title: true, status: true } },
         collectedBy: { select: { id: true, name: true, role: true } },
         currentCustodian: { select: { id: true, name: true, role: true } },
+        versions: {
+          orderBy: { versionNumber: "asc" },
+          include: {
+            createdBy: { select: { id: true, name: true, role: true } },
+            lastIntegrityCheckedBy: { select: { id: true, name: true, role: true } },
+            parentVersion: { select: { id: true, versionNumber: true, name: true } },
+          },
+        },
         custodyEvents: {
           orderBy: { timestamp: "desc" },
           include: {
@@ -485,6 +524,11 @@ router.get("/:id", requireAuth, async (req: AuthedRequest, res) => {
 router.get("/:id/custody", requireAuth, async (req: AuthedRequest, res) => {
   try {
     const id = req.params["id"] as string;
+
+    const authCheck = await getAuthorizedEvidence(id, req.userId, req.userRole);
+    if (authCheck.errorStatus > 0 || !authCheck.evidence) {
+      return res.status(authCheck.errorStatus).json({ code: authCheck.errorStatus === 404 ? "EVIDENCE_NOT_FOUND" : "FORBIDDEN", error: authCheck.errorMessage });
+    }
 
     const evidence = await prisma.evidence.findUnique({
       where: { id },
@@ -678,6 +722,11 @@ router.get("/:id/certificate", requireAuth, async (req: AuthedRequest, res) => {
   try {
     const id = req.params["id"] as string;
 
+    const authCheck = await getAuthorizedEvidence(id, req.userId, req.userRole);
+    if (authCheck.errorStatus > 0 || !authCheck.evidence) {
+      return res.status(authCheck.errorStatus).json({ code: authCheck.errorStatus === 404 ? "EVIDENCE_NOT_FOUND" : "FORBIDDEN", error: authCheck.errorMessage });
+    }
+
     const evidence = await prisma.evidence.findUnique({
       where: { id },
       include: {
@@ -694,12 +743,44 @@ router.get("/:id/certificate", requireAuth, async (req: AuthedRequest, res) => {
       return res.status(404).json({ error: "Evidence not found" });
     }
 
-    const pdfBuffer = await generateEvidenceCertificate(evidence);
+    await ensureOriginalVersion(id);
+
+    const versionParam = req.query.version;
+    const requestedVersion = versionParam ? parseInt(String(versionParam), 10) : 1;
+
+    let targetVersion = null;
+    if (requestedVersion && !isNaN(requestedVersion)) {
+      targetVersion = await prisma.evidenceVersion.findUnique({
+        where: {
+          evidenceId_versionNumber: {
+            evidenceId: id,
+            versionNumber: requestedVersion,
+          },
+        },
+      });
+
+      if (!targetVersion) {
+        return res.status(404).json({ error: `Version ${requestedVersion} not found for this evidence record` });
+      }
+    }
+
+    const certificatePayload = {
+      ...evidence,
+      name: targetVersion?.name || evidence.name,
+      sha256: targetVersion?.sha256 || evidence.sha256,
+      sizeBytes: targetVersion?.sizeBytes ?? evidence.sizeBytes,
+      mimeType: targetVersion?.mimeType || evidence.mimeType,
+      versionNumber: targetVersion?.versionNumber || 1,
+      versionType: targetVersion?.versionType || "ORIGINAL",
+      versionReason: targetVersion?.reason || "Original seizure baseline intake",
+    };
+
+    const pdfBuffer = await generateEvidenceCertificate(certificatePayload);
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename="EviChain-Certificate-${evidence.id.slice(0, 8)}.pdf"`,
+      `attachment; filename="EviChain-Certificate-${evidence.id.slice(0, 8)}-v${certificatePayload.versionNumber}.pdf"`,
     );
 
     return res.send(pdfBuffer);
@@ -724,14 +805,57 @@ router.get("/:id/download", requireAuth, async (req: AuthedRequest, res) => {
       });
     }
 
+    const authCheck = await getAuthorizedEvidence(id, req.userId, req.userRole);
+    if (authCheck.errorStatus > 0 || !authCheck.evidence) {
+      return res.status(authCheck.errorStatus).json({ code: authCheck.errorStatus === 404 ? "EVIDENCE_NOT_FOUND" : "FORBIDDEN", error: authCheck.errorMessage });
+    }
+
     const evidence = await prisma.evidence.findUnique({ where: { id } });
 
     if (!evidence) {
       return res.status(404).json({ code: "EVIDENCE_NOT_FOUND", error: "Evidence not found" });
     }
 
+    await ensureOriginalVersion(id);
+
+    const versionParam = req.query.version;
+    const versionNumber = versionParam ? parseInt(String(versionParam), 10) : 1;
+
+    let targetFile = {
+      name: evidence.name,
+      sha256: evidence.sha256,
+      mimeType: evidence.mimeType,
+      sizeBytes: evidence.sizeBytes,
+      storageKey: evidence.storageKey,
+      versionNumber: 1,
+    };
+
+    if (versionNumber > 1) {
+      const v = await prisma.evidenceVersion.findUnique({
+        where: {
+          evidenceId_versionNumber: {
+            evidenceId: id,
+            versionNumber,
+          },
+        },
+      });
+
+      if (!v) {
+        return res.status(404).json({ code: "VERSION_NOT_FOUND", error: `Version ${versionNumber} not found` });
+      }
+
+      targetFile = {
+        name: v.name,
+        sha256: v.sha256,
+        mimeType: v.mimeType,
+        sizeBytes: v.sizeBytes,
+        storageKey: v.storageKey,
+        versionNumber: v.versionNumber,
+      };
+    }
+
     const storage = getStorageAdapter();
-    const exists = await storage.exists(evidence.storageKey);
+    const exists = await storage.exists(targetFile.storageKey);
 
     if (!exists) {
       return res.status(404).json({
@@ -746,7 +870,7 @@ router.get("/:id/download", requireAuth, async (req: AuthedRequest, res) => {
         action: "DOWNLOADED",
         actorUserId: req.userId!,
         ipAddress: req.ip,
-        note: `Evidence binary downloaded by ${req.userRole}`,
+        note: `Evidence binary (v${targetFile.versionNumber}) downloaded by ${req.userRole}`,
       },
     });
 
@@ -756,23 +880,195 @@ router.get("/:id/download", requireAuth, async (req: AuthedRequest, res) => {
         action: "evidence.download",
         resourceType: "evidence",
         resourceId: id,
-        detailJson: { name: evidence.name, sha256: evidence.sha256 },
+        detailJson: { name: targetFile.name, sha256: targetFile.sha256, versionNumber: targetFile.versionNumber },
         ipAddress: req.ip,
         userAgent: req.headers["user-agent"],
       },
     });
 
-    res.setHeader("Content-Type", evidence.mimeType || "application/octet-stream");
-    res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(evidence.name)}"`);
-    res.setHeader("Content-Length", evidence.sizeBytes);
+    res.setHeader("Content-Type", targetFile.mimeType || "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(targetFile.name)}"`);
+    res.setHeader("Content-Length", targetFile.sizeBytes);
 
-    const stream = await storage.downloadStream(evidence.storageKey);
+    const stream = await storage.downloadStream(targetFile.storageKey);
     stream.pipe(res);
   } catch (error) {
     const norm = normalizePrismaError(error);
     return res.status(norm.statusCode).json({ code: norm.code || "INTERNAL_ERROR", error: norm.message });
   }
 });
+
+// ═══════════════════════════════════════════════════════════════════
+// GET /evidence/:id/versions — List all versions (Original & Derivatives)
+// ═══════════════════════════════════════════════════════════════════
+router.get("/:id/versions", requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const id = req.params["id"] as string;
+    const versions = await getEvidenceVersions(id, req.userId!, req.userRole!);
+    return res.json({ evidenceId: id, count: versions.length, versions });
+  } catch (error: unknown) {
+    if (error instanceof UploadError) {
+      return res.status(error.statusCode).json({ code: error.code, error: error.message });
+    }
+    const norm = normalizePrismaError(error);
+    return res.status(norm.statusCode).json({ code: norm.code || "INTERNAL_ERROR", error: norm.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// POST /evidence/:id/versions — Register a new authorized derivative version
+// ═══════════════════════════════════════════════════════════════════
+router.post(
+  "/:id/versions",
+  requireAuth,
+  requireRole("ADMINISTRATOR", "INVESTIGATOR", "CUSTODIAN"),
+  (req, res, next) => {
+    upload.single("file")(req, res, (err) => {
+      if (err instanceof multer.MulterError) {
+        return res.status(400).json({ code: "UPLOAD_ERROR", error: `Upload error: ${err.message}` });
+      }
+      if (err instanceof Error) {
+        return res.status(415).json({ code: "FILE_TYPE_NOT_ALLOWED", error: err.message });
+      }
+      next();
+    });
+  },
+  async (req: AuthedRequest, res) => {
+    try {
+      const id = req.params["id"] as string;
+      const file = req.file;
+
+      if (!file) {
+        return res.status(400).json({ code: "FILE_REQUIRED", error: "A file payload is required for adding a version." });
+      }
+
+      const reason = typeof req.body.reason === "string" ? req.body.reason.trim() : "";
+      if (!reason || reason.length < 3) {
+        return res.status(400).json({
+          code: "REASON_REQUIRED",
+          error: "A valid reason (minimum 3 characters) is required when registering a new evidence version (e.g., 'Redacted review copy').",
+        });
+      }
+
+      const parentVersionNumber = req.body.parentVersionNumber
+        ? parseInt(String(req.body.parentVersionNumber), 10)
+        : undefined;
+
+      const newVersion = await createDerivativeVersion({
+        evidenceId: id,
+        file,
+        reason,
+        parentVersionNumber: isNaN(parentVersionNumber as number) ? undefined : parentVersionNumber,
+        creatorId: req.userId!,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      return res.status(201).json({
+        message: `Version ${newVersion.versionNumber} registered successfully`,
+        version: newVersion,
+      });
+    } catch (error: unknown) {
+      if (error instanceof UploadError) {
+        return res.status(error.statusCode).json({ code: error.code, error: error.message });
+      }
+      const norm = normalizePrismaError(error);
+      return res.status(norm.statusCode).json({ code: norm.code || "INTERNAL_ERROR", error: norm.message });
+    }
+  },
+);
+
+// ═══════════════════════════════════════════════════════════════════
+// GET /evidence/:id/versions/:versionNumber — Get version detail
+// ═══════════════════════════════════════════════════════════════════
+router.get("/:id/versions/:versionNumber", requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const id = req.params["id"] as string;
+    const versionNum = parseInt(req.params["versionNumber"] as string, 10);
+    if (isNaN(versionNum)) {
+      return res.status(400).json({ code: "INVALID_VERSION", error: "Version number must be an integer" });
+    }
+
+    const version = await getEvidenceVersion(id, versionNum, req.userId!, req.userRole!);
+    return res.json(version);
+  } catch (error: unknown) {
+    if (error instanceof UploadError) {
+      return res.status(error.statusCode).json({ code: error.code, error: error.message });
+    }
+    const norm = normalizePrismaError(error);
+    return res.status(norm.statusCode).json({ code: norm.code || "INTERNAL_ERROR", error: norm.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// POST /evidence/:id/versions/:versionNumber/verify-stored — Server-side Stored File Verification
+// ═══════════════════════════════════════════════════════════════════
+router.post("/:id/versions/:versionNumber/verify-stored", requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const id = req.params["id"] as string;
+    const versionNum = parseInt(req.params["versionNumber"] as string, 10);
+    if (isNaN(versionNum)) {
+      return res.status(400).json({ code: "INVALID_VERSION", error: "Version number must be an integer" });
+    }
+
+    const result = await verifyStoredFileIntegrity(
+      id,
+      versionNum,
+      req.userId!,
+      req.userRole!,
+      req.ip,
+      req.headers["user-agent"],
+    );
+
+    return res.json(result);
+  } catch (error: unknown) {
+    if (error instanceof UploadError) {
+      return res.status(error.statusCode).json({ code: error.code, error: error.message });
+    }
+    const norm = normalizePrismaError(error);
+    return res.status(norm.statusCode).json({ code: norm.code || "INTERNAL_ERROR", error: norm.message });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// PATCH /evidence/:id/metadata — Update allowlisted metadata with before/after diff
+// ═══════════════════════════════════════════════════════════════════
+router.patch(
+  "/:id/metadata",
+  requireAuth,
+  requireRole("ADMINISTRATOR", "INVESTIGATOR", "CUSTODIAN"),
+  async (req: AuthedRequest, res) => {
+    try {
+      const id = req.params["id"] as string;
+      const { description, ownerOrg, type, reason } = req.body as {
+        description?: string;
+        ownerOrg?: string;
+        type?: string;
+        reason?: string;
+      };
+
+      const result = await updateEvidenceMetadata({
+        evidenceId: id,
+        actorId: req.userId!,
+        userRole: req.userRole!,
+        description,
+        ownerOrg,
+        type,
+        reason,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      });
+
+      return res.json(result);
+    } catch (error: unknown) {
+      if (error instanceof UploadError) {
+        return res.status(error.statusCode).json({ code: error.code, error: error.message });
+      }
+      const norm = normalizePrismaError(error);
+      return res.status(norm.statusCode).json({ code: norm.code || "INTERNAL_ERROR", error: norm.message });
+    }
+  },
+);
 
 
 // ── Helper: Evidence Access Verification ─────────────────────────

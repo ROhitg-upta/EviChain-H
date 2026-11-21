@@ -20,10 +20,11 @@ const upload = multer({
   limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit
 });
 
-/** Safe public-facing evidence shape — strict privacy guarantee */
+/** Safe public-facing evidence shape — strict privacy guarantee.
+ * Never exposes private filenames, case details, actors, raw files, audit payloads, or internal IDs.
+ */
 function safeEvidence(e: {
-  id: string;
-  name: string;
+  id?: string;
   type: string;
   ownerOrg: string;
   status: string;
@@ -33,9 +34,6 @@ function safeEvidence(e: {
 } | null) {
   if (!e) return null;
   return {
-    id: e.id,
-    name: e.name,
-    filename: e.name,
     type: e.type,
     fileType: e.type,
     ownerOrg: e.ownerOrg,
@@ -56,7 +54,6 @@ async function performHashLookup(rawHash: string, method: "HASH" | "FILE", reqIp
     where: { sha256: normalized },
     select: {
       id: true,
-      name: true,
       type: true,
       ownerOrg: true,
       status: true,
