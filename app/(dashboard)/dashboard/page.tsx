@@ -123,7 +123,7 @@ export default function DashboardPage() {
     // Readiness filter
     if (readinessFilter !== "ALL") {
       result = result.filter((c) => {
-        const score = (c as any).readinessScore ?? null;
+        const score = c.readinessScore ?? null;
         if (readinessFilter === "HEALTHY") return score !== null && score >= 90;
         if (readinessFilter === "REVIEW") return score !== null && score >= 70 && score < 90;
         if (readinessFilter === "AT_RISK") return score !== null && score >= 50 && score < 70;
@@ -146,8 +146,8 @@ export default function DashboardPage() {
     // Sorting
     result.sort((a, b) => {
       if (sortBy === "readiness") {
-        const scoreA = (a as any).readinessScore ?? -1;
-        const scoreB = (b as any).readinessScore ?? -1;
+        const scoreA = a.readinessScore ?? -1;
+        const scoreB = b.readinessScore ?? -1;
         return scoreA - scoreB; // Lowest readiness first to prioritize attention
       }
       if (sortBy === "priority") {
@@ -783,7 +783,7 @@ export default function DashboardPage() {
             {/* Sort */}
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as "updated" | "priority" | "readiness")}
               style={{
                 background: "var(--surface-raised, #181b20)",
                 color: "var(--text-secondary)",
@@ -828,8 +828,8 @@ export default function DashboardPage() {
             {filteredCases.slice(0, 8).map((c) => {
               const statusStyle = getStatusBadgeStyle(c.status);
               const priorityStyle = getPriorityBadgeStyle(c.priority || "MEDIUM");
-              const rScore = (c as any).readinessScore ?? null;
-              const openFindings = (c as any).openFindingsCount ?? 0;
+              const rScore = c.readinessScore ?? null;
+              const openFindings = c.openFindingsCount ?? 0;
 
               return (
                 <Link

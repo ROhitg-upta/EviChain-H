@@ -47,6 +47,8 @@ export type CaseRecord = {
   leadUserId: string;
   lead?: { id: string; name: string; role: string } | null;
   evidenceCount?: number;
+  readinessScore?: number | null;
+  openFindingsCount?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -86,8 +88,42 @@ export type EvidenceRecord = {
   currentCustodianId?: string | null;
   currentCustodian?: { id: string; name: string; role: string } | null;
   custodyEvents?: CustodyEvent[];
+  versions?: EvidenceVersionRecord[];
   createdAt: string;
   updatedAt: string;
+};
+
+export type EvidenceVersionRecord = {
+  id: string;
+  evidenceId: string;
+  versionNumber: number;
+  versionType: "ORIGINAL" | "DERIVATIVE";
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  sha256: string;
+  parentVersionId?: string | null;
+  parentVersion?: { id: string; versionNumber: number; name: string } | null;
+  createdById: string;
+  createdBy: { id: string; name: string; role: string };
+  reason?: string | null;
+  createdAt: string;
+  lastIntegrityStatus: "UNCHECKED" | "MATCH" | "MISMATCH" | "BASELINE_UNAVAILABLE" | "CHECK_FAILED";
+  lastIntegrityCheckedAt?: string | null;
+  lastIntegrityCheckedById?: string | null;
+  lastIntegrityCheckedBy?: { id: string; name: string; role: string } | null;
+  flaggedForReview: boolean;
+};
+
+export type StoredIntegrityResult = {
+  result: "MATCH" | "MISMATCH" | "BASELINE_UNAVAILABLE" | "CHECK_FAILED";
+  versionNumber: number;
+  expectedHash?: string;
+  observedHash?: string;
+  checkedAt?: string;
+  reason?: string;
+  error?: string;
+  flaggedForReview?: boolean;
 };
 
 
@@ -653,8 +689,13 @@ export async function uploadCaseEvidence(
 export async function downloadEvidence(
   token: string,
   id: string,
+  versionNumber?: number,
 ): Promise<{ blob: Blob; filename: string }> {
-  const res = await apiFetch(`${API_URL}/evidence/${id}/download`, {
+  const url = typeof versionNumber === "number" && versionNumber > 0
+    ? `${API_URL}/evidence/${id}/download?version=${versionNumber}`
+    : `${API_URL}/evidence/${id}/download`;
+
+  const res = await apiFetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
 
@@ -682,6 +723,75 @@ export async function downloadEvidence(
 
   const blob = await res.blob();
   return { blob, filename };
+}
+
+/** Retrieve all versions (Original + Derivatives) for an evidence record */
+export async function getEvidenceVersions(token: string, evidenceId: string): Promise<EvidenceVersionRecord[]> {
+  const res = await apiFetch(`${API_URL}/evidence/${evidenceId}/versions`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const data = await safeJson<Record<string, unknown>>(res);
+    throw new Error(extractError(data, "Failed to load evidence versions"));
+  }
+  const data = await safeJson<{ evidenceId: string; count: number; versions: EvidenceVersionRecord[] }>(res);
+  return data.versions;
+}
+
+/** Register a new derivative version with an audit-attributed reason */
+export async function addEvidenceVersion(
+  token: string,
+  evidenceId: string,
+  formData: FormData,
+): Promise<{ message: string; version: EvidenceVersionRecord }> {
+  const res = await apiFetch(`${API_URL}/evidence/${evidenceId}/versions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: formData,
+  });
+  if (!res.ok) {
+    const data = await safeJson<Record<string, unknown>>(res);
+    throw new Error(extractError(data, "Failed to create evidence version"));
+  }
+  return safeJson<{ message: string; version: EvidenceVersionRecord }>(res);
+}
+
+/** Run server-side stored file integrity check against the actual vault bytes */
+export async function verifyStoredFile(
+  token: string,
+  evidenceId: string,
+  versionNumber: number,
+): Promise<StoredIntegrityResult> {
+  const res = await apiFetch(`${API_URL}/evidence/${evidenceId}/versions/${versionNumber}/verify-stored`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const data = await safeJson<Record<string, unknown>>(res);
+    throw new Error(extractError(data, "Failed to verify stored file integrity"));
+  }
+  return safeJson<StoredIntegrityResult>(res);
+}
+
+/** Update allowlisted metadata with attributable before/after diff */
+export async function updateEvidenceMetadata(
+  token: string,
+  evidenceId: string,
+  payload: { description?: string; ownerOrg?: string; type?: string; reason?: string },
+): Promise<{ modified: boolean; message: string; diff?: Record<string, { before: string | null; after: string | null }>; evidence: EvidenceRecord }> {
+  const res = await apiFetch(`${API_URL}/evidence/${evidenceId}/metadata`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const data = await safeJson<Record<string, unknown>>(res);
+    throw new Error(extractError(data, "Failed to update evidence metadata"));
+  }
+  return safeJson(res);
 }
 
 /** Retrieve complete chronological chain of custody events for an evidence record. */
@@ -1891,8 +2001,12 @@ export async function deleteSearchPreset(token: string, id: string): Promise<{ m
 
 // ─── PDF Certificates & Reports ───────────────────────────────────────────────
 
-export async function downloadEvidenceCertificate(token: string, evidenceId: string): Promise<Blob> {
-  const res = await apiFetch(`${API_URL}/evidence/${evidenceId}/certificate`, {
+export async function downloadEvidenceCertificate(token: string, evidenceId: string, versionNumber?: number): Promise<Blob> {
+  const url = typeof versionNumber === "number" && versionNumber > 0
+    ? `${API_URL}/evidence/${evidenceId}/certificate?version=${versionNumber}`
+    : `${API_URL}/evidence/${evidenceId}/certificate`;
+
+  const res = await apiFetch(url, {
     headers: { Authorization: `Bearer ${token}` },
   });
 

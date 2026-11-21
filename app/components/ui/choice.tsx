@@ -10,7 +10,7 @@ export const Checkbox = forwardRef<HTMLInputElement, ChoiceProps>(
   function Checkbox({ label, description, className, id, ...props }, ref) {
     const inputId = id ?? props.name;
     return (
-      <label className={cn("flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-white p-3 transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800", className)}>
+      <label className={cn("flex cursor-pointer items-start gap-3 rounded-lg border border-slate-700/80 bg-slate-900/90 p-3 transition hover:bg-slate-800/90 text-slate-100", className)}>
         <input
           ref={ref}
           id={inputId}
@@ -31,7 +31,7 @@ export const Radio = forwardRef<HTMLInputElement, ChoiceProps>(
   function Radio({ label, description, className, id, ...props }, ref) {
     const inputId = id ?? props.name;
     return (
-      <label className={cn("flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-white p-3 transition hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800", className)}>
+      <label className={cn("flex cursor-pointer items-start gap-3 rounded-lg border border-slate-700/80 bg-slate-900/90 p-3 transition hover:bg-slate-800/90 text-slate-100", className)}>
         <input
           ref={ref}
           id={inputId}

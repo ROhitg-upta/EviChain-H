@@ -26,8 +26,8 @@ export function StatsCard({ label, value, helperText, icon, trend, tone = "neutr
   return (
     <Card className="min-h-32">
       <div className="flex items-start justify-between gap-3">
-        <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">{label}</span>
-        {icon && <span className={cn("grid h-9 w-9 place-items-center rounded-lg bg-slate-100 text-sm dark:bg-slate-800", toneClass[tone])}>{icon}</span>}
+        <span className="text-xs font-bold uppercase tracking-wider text-slate-400">{label}</span>
+        {icon && <span className={cn("grid h-9 w-9 place-items-center rounded-lg bg-slate-800 border border-slate-700/60 text-sm", toneClass[tone])}>{icon}</span>}
       </div>
       <div className={cn("mt-4 text-3xl font-extrabold leading-none tracking-normal", toneClass[tone])}>{value}</div>
       <div className="mt-2 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">

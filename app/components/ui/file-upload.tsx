@@ -41,12 +41,12 @@ export function FileUpload({
 
   return (
     <div className="grid gap-2">
-      <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">{label}</span>
+      <span className="text-xs font-bold uppercase tracking-wider text-slate-300">{label}</span>
       <div
         className={cn(
-          "grid min-h-44 place-items-center rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center transition dark:border-slate-700 dark:bg-slate-900",
-          dragging && "border-emerald-500 bg-emerald-50 dark:bg-emerald-950",
-          selectedFile && "border-emerald-300 bg-emerald-50/50",
+          "grid min-h-44 place-items-center rounded-xl border border-dashed border-slate-700 bg-slate-900/90 p-6 text-center transition hover:border-slate-600",
+          dragging && "border-emerald-500 bg-emerald-950/60",
+          selectedFile && "border-emerald-600 bg-emerald-950/40",
           className,
         )}
         role="button"
@@ -70,22 +70,22 @@ export function FileUpload({
         {selectedFile ? (
           <div className="grid gap-3">
             <div>
-              <p className="font-semibold text-slate-950 dark:text-slate-50">{selectedFile.name}</p>
-              <p className="mt-1 text-xs text-slate-500">{formatBytes(selectedFile.size)}</p>
+              <p className="font-semibold text-slate-100">{selectedFile.name}</p>
+              <p className="mt-1 text-xs text-slate-400">{formatBytes(selectedFile.size)}</p>
             </div>
             <Button type="button" variant="secondary" size="sm" onClick={(event) => { event.stopPropagation(); onFileSelect(null); }}>Remove</Button>
           </div>
         ) : (
           <div>
-            <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-emerald-100 text-emerald-700">UP</div>
-            <p className="font-semibold text-slate-950 dark:text-slate-50">{helperText}</p>
-            <p className="mt-1 text-xs text-slate-500">Keyboard accessible drag-drop zone</p>
+            <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl border border-emerald-700/50 bg-emerald-950/70 text-emerald-300 font-bold">UP</div>
+            <p className="font-semibold text-slate-100">{helperText}</p>
+            <p className="mt-1 text-xs text-slate-400">Keyboard accessible drag-drop zone</p>
           </div>
         )}
       </div>
       {uploading && (
         <div className="grid gap-1" role="status" aria-live="polite">
-          <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+          <div className="h-2 overflow-hidden rounded-full bg-slate-800">
             <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${Math.max(0, Math.min(100, progress))}%` }} />
           </div>
           <span className="text-xs text-slate-500">{progress}% complete</span>
